@@ -1,10 +1,13 @@
-﻿using System.Text.Json;
+﻿using System.Diagnostics;
+using System.Text.Json;
+using Azure.Core;
+using Azure.Data.Tables;
 using Azure.Identity;
+using Azure.Storage.Blobs;
 using Azure.Storage.Queues;
 using StepRunner.Core;
 using StepRunner.Playwright;
 using Runner = StepRunner.Core.StepRunner;
-using Azure.Core;
 
 // Used once while building the container image
 if (args is ["install-browsers"])
@@ -21,19 +24,23 @@ if (queueUrl is null)
         JobId = "local-demo",
         Variables = new() { ["CarrierName"] = "Acme Hauling", ["State"] = "TX", ["PermitType"] = "Oversize" }
     };
-    return await RunJobAsync(demo, siteDir) ? 0 : 1;
+    return (await RunJobAsync(demo, siteDir)).Succeeded ? 0 : 1;
 }
 
-// Queue mode: managed identity in Azure, your az login locally. No connection strings.
-// In Azure, AZURE_CLIENT_ID is set and we use the job's managed identity.
-// Locally it isn't, so we use your `az login`. Explicit beats guessing.
+// In Azure: the job's managed identity. Locally: your `az login`.
 string? clientId = Environment.GetEnvironmentVariable("AZURE_CLIENT_ID");
 TokenCredential credential = clientId is not null
     ? new ManagedIdentityCredential(ManagedIdentityId.FromUserAssignedClientId(clientId))
     : new AzureCliCredential();
-	
+
 var queue = new QueueClient(new Uri(queueUrl), credential);
 var poison = new QueueClient(new Uri(queueUrl + "-poison"), credential);
+
+// Result storage is optional: skipped if not configured
+string? tracesUrl = Environment.GetEnvironmentVariable("TRACES_CONTAINER_URL");
+string? tableUrl = Environment.GetEnvironmentVariable("RESULTS_TABLE_URL");
+var traces = tracesUrl is null ? null : new BlobContainerClient(new Uri(tracesUrl), credential);
+var results = tableUrl is null ? null : new TableClient(new Uri(tableUrl), "jobresults", credential);
 
 // Hide the message for 10 minutes while we work on it
 var message = (await queue.ReceiveMessageAsync(visibilityTimeout: TimeSpan.FromMinutes(10))).Value;
@@ -59,9 +66,34 @@ if (job is null)
     return 1;
 }
 
-bool succeeded = await RunJobAsync(job, siteDir);
+var result = await RunJobAsync(job, siteDir);
 
-if (succeeded)
+// Upload the Playwright trace for failed runs
+string traceBlob = "";
+if (result.TraceFile is not null && traces is not null)
+{
+    traceBlob = $"{job.JobId}/attempt-{message.DequeueCount}.zip";
+    await using (var file = File.OpenRead(result.TraceFile))
+        await traces.UploadBlobAsync(traceBlob, file);
+    Console.WriteLine($"[{job.JobId}] Trace uploaded: {traceBlob}");
+}
+
+// Record the outcome: one row per attempt, partitioned by day
+if (results is not null)
+{
+    await results.UpsertEntityAsync(new TableEntity(
+        DateTime.UtcNow.ToString("yyyy-MM-dd"), $"{job.JobId}-{message.DequeueCount}")
+    {
+        ["Status"] = result.Succeeded ? "Succeeded" : "Failed",
+        ["Attempt"] = message.DequeueCount,
+        ["StepsFile"] = job.StepsFile,
+        ["DurationMs"] = result.DurationMs,
+        ["Error"] = result.Error ?? "",
+        ["TraceBlob"] = traceBlob
+    });
+}
+
+if (result.Succeeded)
 {
     await queue.DeleteMessageAsync(message.MessageId, message.PopReceipt);
 }
@@ -73,15 +105,16 @@ else if (message.DequeueCount >= 3)
 }
 // Otherwise leave it: it reappears after the visibility timeout and gets retried
 
-return succeeded ? 0 : 1;
+return result.Succeeded ? 0 : 1;
 
-static async Task<bool> RunJobAsync(JobRequest job, string siteDir)
+static async Task<JobResult> RunJobAsync(JobRequest job, string siteDir)
 {
     // GetFileName blocks paths like "../../secrets.json" in a message
     string stepsPath = Path.Combine(siteDir, Path.GetFileName(job.StepsFile));
     string startUrl = job.StartUrl ?? new Uri(Path.Combine(siteDir, "permit-form.html")).AbsoluteUri;
 
     Console.WriteLine($"[{job.JobId}] Running {Path.GetFileName(stepsPath)} against {startUrl}");
+    var timer = Stopwatch.StartNew();
 
     await using var driver = await PlaywrightDriver.LaunchAsync();
     try
@@ -90,12 +123,14 @@ static async Task<bool> RunJobAsync(JobRequest job, string siteDir)
         var steps = StepLoader.FromFile(stepsPath);
         await new Runner(driver).RunAsync(steps, job.Variables);
         Console.WriteLine($"[{job.JobId}] SUCCESS: {steps.Count} steps completed");
-        return true;
+        return new JobResult(true, timer.ElapsedMilliseconds, null, null);
     }
     catch (Exception ex)
     {
         Console.Error.WriteLine($"[{job.JobId}] FAILED: {ex.Message}");
-        return false;
+        string traceFile = Path.Combine(Path.GetTempPath(), $"{job.JobId}-{Guid.NewGuid():N}.zip");
+        await driver.SaveTraceAsync(traceFile);
+        return new JobResult(false, timer.ElapsedMilliseconds, ex.Message, traceFile);
     }
 }
 
@@ -106,3 +141,5 @@ record JobRequest
     public string? StartUrl { get; init; }
     public Dictionary<string, string> Variables { get; init; } = new();
 }
+
+record JobResult(bool Succeeded, long DurationMs, string? Error, string? TraceFile);
