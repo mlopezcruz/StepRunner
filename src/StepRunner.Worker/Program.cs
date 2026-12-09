@@ -78,9 +78,9 @@ try
 }
 catch (Exception ex) when (ex is RequestFailedException or InvalidOperationException or JsonException)
 {
-    // e.g. secret not found or malformed; never log the secret itself
-    Console.Error.WriteLine($"[{job.JobId}] FAILED: could not load credentials: {ex.Message}");
-    result = new JobResult(false, 0, $"Credential error: {ex.Message}", null);
+   string reason = ex is RequestFailedException rfe ? $"{rfe.Status} {rfe.ErrorCode}" : ex.Message;
+    Console.Error.WriteLine($"[{job.JobId}] FAILED: could not load credentials: {reason}");
+    result = new JobResult(false, 0, $"Credential error: {reason}", null);
 }
 
 // Upload the Playwright trace for failed runs
