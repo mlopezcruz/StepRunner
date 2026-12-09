@@ -76,6 +76,46 @@ Every push and pull request to `main` runs on GitHub Actions: build, unit and E2
 
 Pushing a version tag (for example `v1.0.0`) triggers the release workflow: it builds, runs all tests, packs `StepRunner.Core` and `StepRunner.Playwright` as NuGet packages, and publishes them to a GitHub Release.
 
+## StepRunner Cloud (Azure)
+
+The worker also runs in Azure as a queue-triggered job. Drop a job message on a queue, and a container starts, runs the steps in headless Chromium, records the result and exits.
+
+```mermaid
+flowchart LR
+    GH["GitHub Actions<br/>test → build → deploy"] -->|OIDC, no secrets| ACR["Container Registry"]
+    GH -->|Bicep| AZ["Azure resources"]
+    Q["Storage Queue<br/>jobs"] -->|event trigger| JOB["Container Apps Job<br/>worker + Chromium"]
+    ACR --> JOB
+    KV["Key Vault<br/>site credentials"] --> JOB
+    JOB --> T["Table Storage<br/>job results"]
+    JOB --> B["Blob Storage<br/>failure traces"]
+    JOB -->|after 3 failures| P["Queue<br/>jobs-poison"]
+```
+
+**Example job message.** The message names a credential; it never contains one:
+
+```json
+{ "jobId": "kv-002", "startPage": "login.html", "stepsFile": "login-steps.json", "credentialSecret": "acme-portal" }
+```
+
+**How it's built**
+
+- **Event-driven:** Container Apps scales from zero when messages arrive; nothing runs (or costs) while the queue is empty.
+- **Reliable:** failed jobs retry automatically via queue visibility timeouts; after 3 attempts they move to a poison queue.
+- **Debuggable:** every attempt writes a result row; failures upload a Playwright trace you can replay at trace.playwright.dev.
+- **No passwords anywhere:** the worker uses a managed identity; GitHub deploys through OIDC federation; site credentials live in Key Vault.
+- **Least privilege:** each identity gets only the roles it needs, scoped to one resource (e.g. the worker can read secrets but not write them).
+- **Infrastructure as code:** `infra/main.bicep` defines everything; every push to `main` runs tests, builds an image tagged with the commit SHA, previews the change with what-if, and deploys.
+
+**Tear down and rebuild**
+
+```powershell
+az group delete --name rg-steprunner-iac --yes
+az keyvault purge --name <vault-name>   # vaults are soft-deleted for 7 days
+```
+
+Recreate the resource group and run the Build and deploy workflow to rebuild everything from code.
+
 ## Background
 
 This is a clean-room demo inspired by production work automating permit ordering across 40+ U.S. state DOT portals. No proprietary code is included.
