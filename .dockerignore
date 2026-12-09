@@ -2,4 +2,4 @@
 **/obj/
 .git/
 coverage-report/
-**/TestResults/
+**/TestResults/.vs/
