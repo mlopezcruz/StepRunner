@@ -72,6 +72,10 @@ reportgenerator -reports:"tests/**/coverage.cobertura.xml" -targetdir:coverage-r
 
 Every push and pull request to `main` runs on GitHub Actions: build, unit and E2E tests, a coverage summary on the run page, and test results as downloadable artifacts. Playwright traces are uploaded when a test fails.
 
+## Releases (CD)
+
+Pushing a version tag (for example `v1.0.0`) triggers the release workflow: it builds, runs all tests, packs `StepRunner.Core` and `StepRunner.Playwright` as NuGet packages, and publishes them to a GitHub Release.
+
 ## Background
 
 This is a clean-room demo inspired by production work automating permit ordering across 40+ U.S. state DOT portals. No proprietary code is included.
