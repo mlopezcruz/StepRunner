@@ -1,0 +1,86 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'src/**', 'testsite/**', 'Dockerfile', 'infra/**', '.github/workflows/deploy.yml' ]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # OIDC login to Azure
+  contents: read
+
+env:
+  RESOURCE_GROUP: rg-steprunner-iac
+  IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/steprunner-worker
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+      - name: Unit tests
+        run: dotnet test tests/StepRunner.Core.Tests --configuration Release
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to Azure (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in to container registry
+        run: az acr login --name ${{ vars.ACR_NAME }}
+
+      - name: Build and push image (tagged with commit SHA)
+        run: |
+          docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
+          docker push --all-tags $IMAGE
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to Azure (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Preview changes (what-if)
+        run: >
+          az deployment group what-if
+          --resource-group $RESOURCE_GROUP
+          --template-file infra/main.bicep
+          --parameters
+          githubPrincipalId=${{ vars.DEPLOY_SP_OBJECT_ID }}
+          developerPrincipalId=${{ vars.DEVELOPER_OBJECT_ID }}
+          workerImage=$IMAGE:${{ github.sha }}
+
+      - name: Deploy Bicep
+        run: >
+          az deployment group create
+          --resource-group $RESOURCE_GROUP
+          --name deploy-${{ github.run_number }}
+          --template-file infra/main.bicep
+          --parameters
+          githubPrincipalId=${{ vars.DEPLOY_SP_OBJECT_ID }}
+          developerPrincipalId=${{ vars.DEVELOPER_OBJECT_ID }}
+          workerImage=$IMAGE:${{ github.sha }}
+
+      - name: Show deployed image
+        run: >
+          az containerapp job show --name job-steprunner-worker --resource-group $RESOURCE_GROUP
+          --query "properties.template.containers[0].image" -o tsv
