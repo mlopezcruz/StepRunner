@@ -1,0 +1,7 @@
+[
+  { "action": "Fill", "selector": "#username", "value": "{{Username}}" },
+  { "action": "Fill", "selector": "#password", "value": "{{Password}}" },
+  { "action": "Click", "selector": "#login" },
+  { "action": "WaitFor", "selector": "#welcome", "timeoutMs": 5000 },
+  { "action": "AssertText", "selector": "#welcome", "value": "Welcome, {{Username}}" }
+]

@@ -16,6 +16,7 @@ param developerPrincipalId string = ''
 var suffix = uniqueString(resourceGroup().id)
 var acrName = 'acrsteprunner${suffix}'
 var storageName = 'ststeprunner${take(suffix, 10)}'
+var kvName = 'kv-steprunner-${take(suffix, 8)}'
 
 // Built-in Azure role IDs
 var roleIds = {
@@ -25,6 +26,8 @@ var roleIds = {
   queueData: '974c5e8b-45b9-4653-ba55-5f855dd0fb88'
   blobData: 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
   tableData: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
+  kvSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
+  kvSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
 }
 var storageRoles = [ roleIds.queueData, roleIds.blobData, roleIds.tableData ]
 
@@ -136,6 +139,41 @@ resource githubAcrReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   }
 }
 
+// ---------- Key Vault: site credentials ----------
+resource keyVault 'Microsoft.KeyVault/vaults@2023-07-01' = {
+  name: kvName
+  location: location
+  properties: {
+    tenantId: subscription().tenantId
+    sku: { family: 'A', name: 'standard' }
+    enableRbacAuthorization: true
+    enableSoftDelete: true
+    softDeleteRetentionInDays: 7
+  }
+}
+
+// Worker can only READ secrets
+resource workerKvRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, workerIdentity.id, roleIds.kvSecretsUser)
+  scope: keyVault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.kvSecretsUser)
+    principalId: workerIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// You can manage secrets
+resource developerKvRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(developerPrincipalId)) {
+  name: guid(keyVault.id, developerPrincipalId, roleIds.kvSecretsOfficer)
+  scope: keyVault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.kvSecretsOfficer)
+    principalId: developerPrincipalId
+    principalType: 'User'
+  }
+}
+
 // ---------- Logging + Container Apps ----------
 resource logs 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: 'log-steprunner-${suffix}'
@@ -215,13 +253,15 @@ resource workerJob 'Microsoft.App/jobs@2025-01-01' = {
             { name: 'TRACES_CONTAINER_URL', value: '${storage.properties.primaryEndpoints.blob}traces' }
             { name: 'RESULTS_TABLE_URL', value: storage.properties.primaryEndpoints.table }
             { name: 'AZURE_CLIENT_ID', value: workerIdentity.properties.clientId }
+			{ name: 'KEY_VAULT_URL', value: keyVault.properties.vaultUri }
           ]
         }
       ]
     }
   }
-  dependsOn: [ workerAcrPull, workerStorageRoles ]
+  dependsOn: [ workerAcrPull, workerStorageRoles, workerKvRole ]
 }
 
 output acrName string = acr.name
 output storageName string = storage.name
+output keyVaultName string = keyVault.name

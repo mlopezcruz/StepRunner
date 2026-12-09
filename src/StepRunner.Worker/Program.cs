@@ -8,6 +8,8 @@ using Azure.Storage.Queues;
 using StepRunner.Core;
 using StepRunner.Playwright;
 using Runner = StepRunner.Core.StepRunner;
+using Azure;
+using Azure.Security.KeyVault.Secrets;
 
 // Used once while building the container image
 if (args is ["install-browsers"])
@@ -41,6 +43,8 @@ string? tracesUrl = Environment.GetEnvironmentVariable("TRACES_CONTAINER_URL");
 string? tableUrl = Environment.GetEnvironmentVariable("RESULTS_TABLE_URL");
 var traces = tracesUrl is null ? null : new BlobContainerClient(new Uri(tracesUrl), credential);
 var results = tableUrl is null ? null : new TableClient(new Uri(tableUrl), "jobresults", credential);
+string? vaultUrl = Environment.GetEnvironmentVariable("KEY_VAULT_URL");
+var secrets = vaultUrl is null ? null : new SecretClient(new Uri(vaultUrl), credential);
 
 // Hide the message for 10 minutes while we work on it
 var message = (await queue.ReceiveMessageAsync(visibilityTimeout: TimeSpan.FromMinutes(10))).Value;
@@ -66,7 +70,18 @@ if (job is null)
     return 1;
 }
 
-var result = await RunJobAsync(job, siteDir);
+JobResult result;
+try
+{
+    job = await WithCredentialsAsync(job, secrets);
+    result = await RunJobAsync(job, siteDir);
+}
+catch (Exception ex) when (ex is RequestFailedException or InvalidOperationException or JsonException)
+{
+    // e.g. secret not found or malformed; never log the secret itself
+    Console.Error.WriteLine($"[{job.JobId}] FAILED: could not load credentials: {ex.Message}");
+    result = new JobResult(false, 0, $"Credential error: {ex.Message}", null);
+}
 
 // Upload the Playwright trace for failed runs
 string traceBlob = "";
@@ -111,7 +126,9 @@ static async Task<JobResult> RunJobAsync(JobRequest job, string siteDir)
 {
     // GetFileName blocks paths like "../../secrets.json" in a message
     string stepsPath = Path.Combine(siteDir, Path.GetFileName(job.StepsFile));
-    string startUrl = job.StartUrl ?? new Uri(Path.Combine(siteDir, "permit-form.html")).AbsoluteUri;
+	
+	string startUrl = job.StartUrl
+        ?? new Uri(Path.Combine(siteDir, Path.GetFileName(job.StartPage))).AbsoluteUri;
 
     Console.WriteLine($"[{job.JobId}] Running {Path.GetFileName(stepsPath)} against {startUrl}");
     var timer = Stopwatch.StartNew();
@@ -134,12 +151,39 @@ static async Task<JobResult> RunJobAsync(JobRequest job, string siteDir)
     }
 }
 
+static async Task<JobRequest> WithCredentialsAsync(JobRequest job, SecretClient? secrets)
+{
+    if (job.CredentialSecret is null) return job;
+    if (secrets is null) throw new InvalidOperationException("KEY_VAULT_URL is not configured.");
+
+    KeyVaultSecret secret = await secrets.GetSecretAsync(job.CredentialSecret);
+    var login = JsonSerializer.Deserialize<SiteLogin>(secret.Value,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                ?? throw new InvalidOperationException("Credential secret is empty.");
+
+    Console.WriteLine($"[{job.JobId}] Loaded credentials '{job.CredentialSecret}' from Key Vault");
+
+    // Copy so the secret values live only in this job's variables, never in the message
+    return job with
+    {
+        Variables = new Dictionary<string, string>(job.Variables)
+        {
+            ["Username"] = login.Username,
+            ["Password"] = login.Password
+        }
+    };
+}
+
 record JobRequest
 {
     public string JobId { get; init; } = Guid.NewGuid().ToString("N")[..8];
     public string StepsFile { get; init; } = "permit-steps.json";
+    public string StartPage { get; init; } = "permit-form.html";
     public string? StartUrl { get; init; }
+    public string? CredentialSecret { get; init; }
     public Dictionary<string, string> Variables { get; init; } = new();
 }
+
+record SiteLogin(string Username, string Password);
 
 record JobResult(bool Succeeded, long DurationMs, string? Error, string? TraceFile);
