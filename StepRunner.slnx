@@ -7,4 +7,8 @@
     <Project Path="tests/StepRunner.Core.Tests/StepRunner.Core.Tests.csproj" />
     <Project Path="tests/StepRunner.E2E.Tests/StepRunner.E2E.Tests.csproj" />
   </Folder>
+  <Folder Name="/testsite/">
+    <File Path="permit-form.html" />
+    <File Path="permit-steps.json" />
+  </Folder>
 </Solution>

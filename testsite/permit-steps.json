@@ -1,0 +1,35 @@
+[
+  {
+    "action": "Fill",
+    "selector": "#carrier",
+    "value": "{{CarrierName}}"
+  },
+  {
+    "action": "Select",
+    "selector": "#state",
+    "value": "{{State}}"
+  },
+  {
+    "action": "Click",
+    "selector": "#permit-type",
+    "description": "Open custom dropdown (not a real <select>)"
+  },
+  {
+    "action": "Click",
+    "selector": "#permit-type li[data-value='{{PermitType}}']"
+  },
+  {
+    "action": "Click",
+    "selector": "#submit"
+  },
+  {
+    "action": "WaitFor",
+    "selector": "#result",
+    "timeoutMs": 5000
+  },
+  {
+    "action": "AssertText",
+    "selector": "#result",
+    "value": "Order submitted: {{PermitType}} permit for {{CarrierName}} ({{State}})"
+  }
+]
