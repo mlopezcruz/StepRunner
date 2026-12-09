@@ -122,7 +122,7 @@ static async Task<JobResult> RunJobAsync(JobRequest job, string siteDir)
         await driver.Page.GotoAsync(startUrl);
         var steps = StepLoader.FromFile(stepsPath);
         await new Runner(driver).RunAsync(steps, job.Variables);
-        Console.WriteLine($"[{job.JobId}] SUCCESS: {steps.Count} steps completed");
+        Console.WriteLine($"[{job.JobId}] SUCCESS (v2): {steps.Count} steps completed");
         return new JobResult(true, timer.ElapsedMilliseconds, null, null);
     }
     catch (Exception ex)
