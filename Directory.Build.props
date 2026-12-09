@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <Authors>Michael Lopez</Authors>
+    <Description>JSON-driven browser automation engine for .NET.</Description>
+    <RepositoryUrl>https://github.com/mlopezcruz/StepRunner</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+  </PropertyGroup>
+</Project>
