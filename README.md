@@ -116,6 +116,8 @@ az keyvault purge --name <vault-name>   # vaults are soft-deleted for 7 days
 
 Recreate the resource group and run the Build and deploy workflow to rebuild everything from code.
 
+![Job retried automatically after fixing a missing Key Vault secret](docs/images/kv-retry.png)
+
 ## Background
 
 This is a clean-room demo inspired by production work automating permit ordering across 40+ U.S. state DOT portals. No proprietary code is included.
