@@ -116,7 +116,10 @@ az keyvault purge --name <vault-name>   # vaults are soft-deleted for 7 days
 
 Recreate the resource group and run the Build and deploy workflow to rebuild everything from code.
 
+![Table showing completed jobs](docs/images/ResultsTable.png)
 ![Job retried automatically after fixing a missing Key Vault secret](docs/images/kv-retry.png)
+![Job retried automatically and succeeds on second run](docs/images/RetrySuccess2.png)
+![Failure Trace showing where a run failed](docs/images/failure-trace.png)
 
 ## Background
 
