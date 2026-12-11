@@ -45,11 +45,15 @@ Supported actions: `Fill`, `Click`, `Select`, `WaitFor`, `AssertText`. Values li
 
 | Path | What's in it |
 |---|---|
-| `src/StepRunner.Core` | Step model, JSON loader and validation, templating, runner |
+| `src/StepRunner.Core` | Step model, JSON loader and validation, templating, runner with Polly retries |
 | `src/StepRunner.Playwright` | `IBrowserDriver` implementation using Microsoft Playwright |
+| `src/StepRunner.Worker` | Queue-triggered worker: runs jobs, records results, uploads failure traces |
+| `src/StepRunner.Api` | Minimal API for submitting jobs and reading results |
 | `tests/StepRunner.Core.Tests` | Unit tests (xUnit, Moq, a hand-written fake driver) |
 | `tests/StepRunner.E2E.Tests` | End-to-end tests driving real Chromium |
-| `testsite/` | Local HTML form and step file used by the E2E tests |
+| `tests/StepRunner.Api.Tests` | API integration tests (WebApplicationFactory, fakes swapped in through DI) |
+| `testsite/` | Local HTML pages and step files used by the tests and the worker |
+| `infra/main.bicep` | All Azure infrastructure as code |
 
 ## Running it
 
@@ -82,15 +86,66 @@ The worker also runs in Azure as a queue-triggered job. Drop a job message on a 
 
 ```mermaid
 flowchart LR
-    GH["GitHub Actions<br/>test → build → deploy"] -->|OIDC, no secrets| ACR["Container Registry"]
-    GH -->|Bicep| AZ["Azure resources"]
-    Q["Storage Queue<br/>jobs"] -->|event trigger| JOB["Container Apps Job<br/>worker + Chromium"]
-    ACR --> JOB
-    KV["Key Vault<br/>site credentials"] --> JOB
+    C["Client"] -->|"X-Api-Key"| API["Minimal API<br/>Container App"]
+    API -->|send| Q["Storage Queue<br/>jobs"]
+    API -->|read| T
+    Q -->|event trigger| JOB["Container Apps Job<br/>worker + Chromium"]
+    KV["Key Vault<br/>site credentials + API key"] --> JOB
+    KV --> API
     JOB --> T["Table Storage<br/>job results"]
     JOB --> B["Blob Storage<br/>failure traces"]
     JOB -->|after 3 failures| P["Queue<br/>jobs-poison"]
+    GH["GitHub Actions<br/>test → build → deploy"] -->|OIDC + Bicep| ACR["Container Registry"]
+    ACR --> API
+    ACR --> JOB
 ```
+
+### API
+
+| Method | Route | What it does |
+|---|---|---|
+| `GET` | `/health` | Health check (no key needed) |
+| `POST` | `/jobs` | Validates and queues a job; returns `202 Accepted` with a `Location` header |
+| `GET` | `/jobs/{jobId}` | Returns the job's status and every attempt |
+
+All `/jobs` routes require an `X-Api-Key` header.
+
+**Submit a job**
+
+```http
+POST /jobs
+X-Api-Key: <key>
+Content-Type: application/json
+
+{ "jobId": "demo-001", "variables": { "CarrierName": "Acme Hauling", "State": "TX", "PermitType": "Oversize" } }
+```
+
+```json
+{ "jobId": "demo-001", "status": "Queued" }
+```
+
+**Check the result**
+
+```http
+GET /jobs/demo-001
+X-Api-Key: <key>
+```
+
+```json
+{
+  "jobId": "demo-001",
+  "status": "Succeeded",
+  "attempts": [ { "attempt": 1, "status": "Succeeded", "durationMs": 3100, "error": "" } ]
+}
+```
+
+**Design notes**
+
+- **Dependency injection throughout:** endpoints depend on `IJobQueue` and `IJobResultStore`, so integration tests host the real app in memory with fakes swapped in.
+- **Input validation:** job IDs are restricted, and file names can't contain paths, so `../secrets.json` is rejected with `400`.
+- **API key from Key Vault:** fails closed if missing outside development, and is compared in constant time.
+- **Least privilege:** the API's identity can only *send* queue messages and *read* results. It can't read the queue, write results or touch traces.
+- **Non-root container,** scaling to zero when idle.
 
 **Example job message.** The message names a credential; it never contains one:
 
@@ -116,10 +171,10 @@ az keyvault purge --name <vault-name>   # vaults are soft-deleted for 7 days
 
 Recreate the resource group and run the Build and deploy workflow to rebuild everything from code.
 
-![Table showing completed jobs](docs/images/ResultsTable.png)
-![Job retried automatically after fixing a missing Key Vault secret](docs/images/kv-retry.png)
-![Job retried automatically and succeeds on second run](docs/images/RetrySuccess2.png)
-![Failure Trace showing where a run failed](docs/images/failure-trace.png)
+![A job submitted through the API, then processed by the cloud worker in about 3 seconds.](docs/images/api-call.png)
+![Every push to main runs tests, builds both images and deploys the Bicep infrastructure.](docs/images/deploy-graph.png)
+![Attempt 1 failed because a credential was missing; after adding it to Key Vault, the automatic retry succeeded.](docs/images/RetrySuccess2.png)
+![Failed jobs upload a Playwright trace, so I can replay exactly what the browser saw.](docs/images/failure-trace.png)
 
 ## Background
 
