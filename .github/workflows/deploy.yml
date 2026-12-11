@@ -3,7 +3,7 @@ name: Build and deploy
 on:
   push:
     branches: [ main ]
-    paths: [ 'src/**', 'testsite/**', 'Dockerfile', 'infra/**', '.github/workflows/deploy.yml' ]
+    paths: [ 'src/**', 'testsite/**', 'Dockerfile*', 'infra/**', '.github/workflows/deploy.yml' ]
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,7 @@ permissions:
 env:
   RESOURCE_GROUP: rg-steprunner-iac
   IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/steprunner-worker
+  API_IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/steprunner-api
 
 jobs:
   test:
@@ -45,6 +46,11 @@ jobs:
         run: |
           docker build -t $IMAGE:${{ github.sha }} -t $IMAGE:latest .
           docker push --all-tags $IMAGE
+                
+      - name: Build and push API image
+        run: |
+          docker build -f Dockerfile.api -t $API_IMAGE:${{ github.sha }} -t $API_IMAGE:latest .
+          docker push --all-tags $API_IMAGE
 
   deploy:
     needs: build
@@ -68,6 +74,7 @@ jobs:
           githubPrincipalId=${{ vars.DEPLOY_SP_OBJECT_ID }}
           developerPrincipalId=${{ vars.DEVELOPER_OBJECT_ID }}
           workerImage=$IMAGE:${{ github.sha }}
+          apiImage=$API_IMAGE:${{ github.sha }}
 
       - name: Deploy Bicep
         run: >
@@ -79,6 +86,7 @@ jobs:
           githubPrincipalId=${{ vars.DEPLOY_SP_OBJECT_ID }}
           developerPrincipalId=${{ vars.DEVELOPER_OBJECT_ID }}
           workerImage=$IMAGE:${{ github.sha }}
+          apiImage=$API_IMAGE:${{ github.sha }}
 
       - name: Show deployed image
         run: >

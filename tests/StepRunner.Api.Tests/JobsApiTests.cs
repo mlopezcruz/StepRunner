@@ -30,13 +30,14 @@ public sealed class FakeResultStore : IJobResultStore
 
 public class JobsApiTests : IClassFixture<WebApplicationFactory<Program>>
 {
+    private readonly WebApplicationFactory<Program> _factory;
     private readonly FakeJobQueue _queue = new();
     private readonly FakeResultStore _results = new();
     private readonly HttpClient _client;
 
     public JobsApiTests(WebApplicationFactory<Program> factory)
     {
-        // Host the real app in memory, swapping Azure for fakes through DI
+        _factory = factory;
         _client = factory.WithWebHostBuilder(host => host.ConfigureTestServices(services =>
         {
             services.AddSingleton<IJobQueue>(_queue);
@@ -110,5 +111,26 @@ public class JobsApiTests : IClassFixture<WebApplicationFactory<Program>>
 
         Assert.Equal("Succeeded", body.GetProperty("status").GetString());
         Assert.Equal(2, body.GetProperty("attempts").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Jobs_RequireApiKey_WhenConfigured()
+    {
+        var client = _factory.WithWebHostBuilder(host =>
+        {
+            host.UseSetting("API_KEY", "test-key");
+            host.ConfigureTestServices(services =>
+            {
+                services.AddSingleton<IJobQueue>(_queue);
+                services.AddSingleton<IJobResultStore>(_results);
+            });
+        }).CreateClient();
+
+        var withoutKey = await client.GetAsync("/jobs/anything");
+        Assert.Equal(HttpStatusCode.Unauthorized, withoutKey.StatusCode);
+
+        client.DefaultRequestHeaders.Add("X-Api-Key", "test-key");
+        var withKey = await client.GetAsync("/jobs/anything");
+        Assert.Equal(HttpStatusCode.NotFound, withKey.StatusCode); // got past the key check
     }
 }

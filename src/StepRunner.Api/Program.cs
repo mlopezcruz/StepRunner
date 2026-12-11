@@ -3,6 +3,8 @@ using Azure.Data.Tables;
 using Azure.Identity;
 using Azure.Storage.Queues;
 using StepRunner.Api;
+using System.Security.Cryptography;
+using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 var config = builder.Configuration;
@@ -29,7 +31,26 @@ var app = builder.Build();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
-app.MapPost("/jobs", async (SubmitJobRequest request, IJobQueue queue, CancellationToken ct) =>
+// Every /jobs endpoint requires the X-Api-Key header
+var jobs = app.MapGroup("/jobs").AddEndpointFilter(async (context, next) =>
+{
+    string? expected = config["API_KEY"];
+    if (string.IsNullOrEmpty(expected))
+    {
+        // Fail closed: only local development may run without a key
+        return app.Environment.IsDevelopment()
+            ? await next(context)
+            : Results.Problem("API key is not configured.", statusCode: 500);
+    }
+
+    string provided = context.HttpContext.Request.Headers["X-Api-Key"].ToString();
+    bool valid = CryptographicOperations.FixedTimeEquals(
+        Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(expected));
+
+    return valid ? await next(context) : Results.Unauthorized();
+});
+
+jobs.MapPost("", async (SubmitJobRequest request, IJobQueue queue, CancellationToken ct) =>
 {
     var errors = request.Validate();
     if (errors.Count > 0)
@@ -41,7 +62,7 @@ app.MapPost("/jobs", async (SubmitJobRequest request, IJobQueue queue, Cancellat
     return Results.Accepted($"/jobs/{jobId}", new { jobId, status = "Queued" });
 });
 
-app.MapGet("/jobs/{jobId}", async (string jobId, IJobResultStore results, CancellationToken ct) =>
+jobs.MapGet("/{jobId}", async (string jobId, IJobResultStore results, CancellationToken ct) =>
 {
     var attempts = await results.GetAttemptsAsync(jobId, ct);
     return attempts.Count == 0

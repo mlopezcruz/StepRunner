@@ -7,6 +7,9 @@ param location string = resourceGroup().location
 @description('Worker image. First deploy uses a public placeholder; redeploy with the real image after CI pushes it.')
 param workerImage string = 'mcr.microsoft.com/k8se/quickstart-jobs:latest'
 
+@description('API image. The pipeline passes the real one.')
+param apiImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
+
 @description('Object ID of the GitHub Actions service principal (allowed to push images).')
 param githubPrincipalId string
 
@@ -28,6 +31,8 @@ var roleIds = {
   tableData: '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'
   kvSecretsUser: '4633458b-17de-408a-b874-0445c86b69e6'
   kvSecretsOfficer: 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7'
+  queueSender: 'c6a89b2d-59bc-44d0-9896-0f6e12d7b80a'
+  tableReader: '76199698-9eea-4c19-bc75-cec21354c6b6'
 }
 var storageRoles = [ roleIds.queueData, roleIds.blobData, roleIds.tableData ]
 
@@ -262,6 +267,101 @@ resource workerJob 'Microsoft.App/jobs@2025-01-01' = {
   dependsOn: [ workerAcrPull, workerStorageRoles, workerKvRole ]
 }
 
+// ---------- Public API (send jobs, read results; nothing else) ----------
+resource apiIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-steprunner-api'
+  location: location
+}
+
+resource apiAcrPull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(acr.id, apiIdentity.id, roleIds.acrPull)
+  scope: acr
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.acrPull)
+    principalId: apiIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource apiQueueSender 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, apiIdentity.id, roleIds.queueSender)
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.queueSender)
+    principalId: apiIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource apiTableReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storage.id, apiIdentity.id, roleIds.tableReader)
+  scope: storage
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.tableReader)
+    principalId: apiIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource apiKvRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, apiIdentity.id, roleIds.kvSecretsUser)
+  scope: keyVault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roleIds.kvSecretsUser)
+    principalId: apiIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource apiApp 'Microsoft.App/containerApps@2025-01-01' = {
+  name: 'ca-steprunner-api'
+  location: location
+  identity: {
+    type: 'UserAssigned'
+    userAssignedIdentities: { '${apiIdentity.id}': {} }
+  }
+  properties: {
+    environmentId: containerEnv.id
+    configuration: {
+      ingress: {
+        external: true
+        targetPort: 8080
+        transport: 'auto'
+        allowInsecure: false
+      }
+      registries: [
+        { server: acr.properties.loginServer, identity: apiIdentity.id }
+      ]
+      secrets: [
+        // Pulled from Key Vault at runtime; never stored in config or code
+        {
+          name: 'api-key'
+          keyVaultUrl: '${keyVault.properties.vaultUri}secrets/api-key'
+          identity: apiIdentity.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'api'
+          image: apiImage
+          resources: { cpu: json('0.25'), memory: '0.5Gi' }
+          env: [
+            { name: 'QUEUE_URL', value: '${storage.properties.primaryEndpoints.queue}jobs' }
+            { name: 'RESULTS_TABLE_URL', value: storage.properties.primaryEndpoints.table }
+            { name: 'AZURE_CLIENT_ID', value: apiIdentity.properties.clientId }
+            { name: 'API_KEY', secretRef: 'api-key' }
+          ]
+        }
+      ]
+      scale: { minReplicas: 0, maxReplicas: 1 }
+    }
+  }
+  dependsOn: [ apiAcrPull, apiQueueSender, apiTableReader, apiKvRole ]
+}
+
 output acrName string = acr.name
 output storageName string = storage.name
 output keyVaultName string = keyVault.name
+output apiUrl string = 'https://${apiApp.properties.configuration.ingress.fqdn}'
