@@ -1,10 +1,12 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/StepRunner.Api/StepRunner.Api.csproj" />
     <Project Path="src/StepRunner.Core/StepRunner.Core.csproj" />
     <Project Path="src/StepRunner.Playwright/StepRunner.Playwright.csproj" />
     <Project Path="src/StepRunner.Worker/StepRunner.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/StepRunner.Api.Tests/StepRunner.Api.Tests.csproj" />
     <Project Path="tests/StepRunner.Core.Tests/StepRunner.Core.Tests.csproj" />
     <Project Path="tests/StepRunner.E2E.Tests/StepRunner.E2E.Tests.csproj" />
   </Folder>
