@@ -4,7 +4,9 @@
 
 A JSON-driven browser automation engine in C#. Workflows are described as data (fill this field, pick that option, wait for the result), so adding a new form means writing a step file, not new code.
 
-Built with .NET 11, Microsoft Playwright, Polly, xUnit and Moq, with CI on GitHub Actions.
+Built with .NET 11, Microsoft Playwright, Polly, xUnit and Moq. It runs locally, and in Azure as a queue-triggered worker behind a Minimal API, with infrastructure as code (Bicep) and CI/CD on GitHub Actions.
+
+**Highlights:** unit, integration and end-to-end tests · Minimal API with dependency injection · Azure Container Apps, Storage, Key Vault and managed identities · no stored passwords anywhere
 
 ## How it works
 
@@ -72,9 +74,14 @@ dotnet test --collect:"XPlat Code Coverage"
 reportgenerator -reports:"tests/**/coverage.cobertura.xml" -targetdir:coverage-report -filefilters:"-*.g.cs"
 ```
 
-## CI
+## CI/CD
 
-Every push and pull request to `main` runs on GitHub Actions: build, unit and E2E tests, a coverage summary on the run page, and test results as downloadable artifacts. Playwright traces are uploaded when a test fails.
+- **CI** (`ci.yml`): every push and pull request to `main` builds the solution and runs unit, integration and E2E tests, with a coverage summary on the run page and test results as downloadable artifacts. Playwright traces are uploaded when a test fails.
+- **Deploy** (`deploy.yml`): every push to `main` runs unit tests, builds the worker and API images tagged with the commit SHA, previews infrastructure changes with what-if, and deploys the Bicep template to Azure.
+
+![The deploy pipeline: test, then build, then deploy.](docs/images/deploy-graph.png)
+
+*Every push to `main` runs tests, builds both images and deploys the infrastructure.*
 
 ## Releases (CD)
 
@@ -82,7 +89,7 @@ Pushing a version tag (for example `v1.0.0`) triggers the release workflow: it b
 
 ## StepRunner Cloud (Azure)
 
-The worker also runs in Azure as a queue-triggered job. Drop a job message on a queue, and a container starts, runs the steps in headless Chromium, records the result and exits.
+The worker also runs in Azure as a queue-triggered job. Submit a job through the API (or drop a message on the queue), and a container starts, runs the steps in headless Chromium, records the result and exits.
 
 ```mermaid
 flowchart LR
@@ -98,6 +105,29 @@ flowchart LR
     GH["GitHub Actions<br/>test → build → deploy"] -->|OIDC + Bicep| ACR["Container Registry"]
     ACR --> API
     ACR --> JOB
+```
+
+**How it's built**
+
+- **Event-driven:** Container Apps scales from zero when messages arrive; nothing runs (or costs) while the queue is empty.
+- **Reliable:** failed jobs retry automatically via queue visibility timeouts; after 3 attempts they move to a poison queue.
+- **Debuggable:** every attempt writes a result row; failures upload a Playwright trace you can replay at trace.playwright.dev.
+- **No passwords anywhere:** the worker uses a managed identity; GitHub deploys through OIDC federation; site credentials live in Key Vault.
+- **Least privilege:** each identity gets only the roles it needs, scoped to one resource (e.g. the worker can read secrets but not write them).
+- **Infrastructure as code:** `infra/main.bicep` defines everything; every push to `main` runs tests, builds the worker and API images tagged with the commit SHA, previews the change with what-if, and deploys.
+
+![A job that failed on attempt 1 and succeeded on attempt 2.](docs/images/RetrySuccess2.png)
+
+*Attempt 1 failed because a Key Vault credential was missing. After adding it, the automatic retry succeeded with no resend.*
+
+![A failed job replayed in the Playwright trace viewer.](docs/images/failure-trace.png)
+
+*Failed jobs upload a Playwright trace, so I can replay exactly what the browser saw. Here, the requested permit type didn't exist in the dropdown.*
+
+**Example job message.** The message names a credential; it never contains one:
+
+```json
+{ "jobId": "kv-002", "startPage": "login.html", "stepsFile": "login-steps.json", "credentialSecret": "acme-portal" }
 ```
 
 ### API
@@ -147,20 +177,16 @@ X-Api-Key: <key>
 - **Least privilege:** the API's identity can only *send* queue messages and *read* results. It can't read the queue, write results or touch traces.
 - **Non-root container,** scaling to zero when idle.
 
-**Example job message.** The message names a credential; it never contains one:
+![Submitting a job through the API, then reading its result.](docs/images/api-call.png)
 
-```json
-{ "jobId": "kv-002", "startPage": "login.html", "stepsFile": "login-steps.json", "credentialSecret": "acme-portal" }
-```
+*A job submitted through the API, then processed by the cloud worker in about 3 seconds.*
 
-**How it's built**
+### Deploy your own copy
 
-- **Event-driven:** Container Apps scales from zero when messages arrive; nothing runs (or costs) while the queue is empty.
-- **Reliable:** failed jobs retry automatically via queue visibility timeouts; after 3 attempts they move to a poison queue.
-- **Debuggable:** every attempt writes a result row; failures upload a Playwright trace you can replay at trace.playwright.dev.
-- **No passwords anywhere:** the worker uses a managed identity; GitHub deploys through OIDC federation; site credentials live in Key Vault.
-- **Least privilege:** each identity gets only the roles it needs, scoped to one resource (e.g. the worker can read secrets but not write them).
-- **Infrastructure as code:** `infra/main.bicep` defines everything; every push to `main` runs tests, builds an image tagged with the commit SHA, previews the change with what-if, and deploys.
+1. Create an Azure subscription, a resource group, and an Entra ID app registration trusted by your repo's `main` branch (OIDC federated credential).
+2. Add repo secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, and repo variables `ACR_NAME`, `DEPLOY_SP_OBJECT_ID`, `DEVELOPER_OBJECT_ID`.
+3. Give the app registration **Contributor** and **Role Based Access Control Administrator** on the resource group.
+4. Run the **Build and deploy** workflow once to create the resources, add an `api-key` secret to the new Key Vault, then run the workflow again so the API picks it up.
 
 **Tear down and rebuild**
 
@@ -171,11 +197,8 @@ az keyvault purge --name <vault-name>   # vaults are soft-deleted for 7 days
 
 Recreate the resource group and run the Build and deploy workflow to rebuild everything from code.
 
-![A job submitted through the API, then processed by the cloud worker in about 3 seconds.](docs/images/api-call.png)
-![Every push to main runs tests, builds both images and deploys the Bicep infrastructure.](docs/images/deploy-graph.png)
-![Attempt 1 failed because a credential was missing; after adding it to Key Vault, the automatic retry succeeded.](docs/images/RetrySuccess2.png)
-![Failed jobs upload a Playwright trace, so I can replay exactly what the browser saw.](docs/images/failure-trace.png)
-
 ## Background
 
 This is a clean-room demo inspired by production work automating permit ordering across 40+ U.S. state DOT portals. No proprietary code is included.
+
+**Author:** Michael Lopez · [LinkedIn](https://www.linkedin.com/in/michaellopezdev) · michael.lopez.dev@gmail.com
