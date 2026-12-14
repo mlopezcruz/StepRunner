@@ -1,0 +1,56 @@
+<h2>Submit a job</h2>
+
+<form [formGroup]="form" (ngSubmit)="submit()">
+  <label>
+    Job ID <small>(optional)</small>
+    <input formControlName="jobId" placeholder="auto-generated if blank" />
+  </label>
+  @if (form.controls.jobId.touched && form.controls.jobId.invalid) {
+    <p class="error">Use 1-40 letters, digits or dashes.</p>
+  }
+
+  <label>
+    Steps file
+    <input formControlName="stepsFile" />
+  </label>
+  @if (form.controls.stepsFile.touched && form.controls.stepsFile.invalid) {
+    <p class="error">Must be a .json file name with no folders.</p>
+  }
+
+  <label>
+    Start page
+    <input formControlName="startPage" />
+  </label>
+  @if (form.controls.startPage.touched && form.controls.startPage.invalid) {
+    <p class="error">Must be a file name with no folders.</p>
+  }
+
+  <label>
+    Credential secret <small>(optional, Key Vault secret name)</small>
+    <input formControlName="credentialSecret" placeholder="e.g. acme-portal" />
+  </label>
+
+  <fieldset formArrayName="variables">
+    <legend>Variables</legend>
+    @for (row of variables.controls; track row; let i = $index) {
+      <div class="variable-row" [formGroupName]="i">
+        <input formControlName="key" placeholder="name" />
+        <input formControlName="value" placeholder="value" />
+        <button type="button" (click)="removeVariable(i)">Remove</button>
+      </div>
+    }
+    <button type="button" (click)="addVariable()">Add variable</button>
+  </fieldset>
+
+  <button type="submit" [disabled]="submitting()">
+    {{ submitting() ? 'Submitting…' : 'Submit job' }}
+  </button>
+</form>
+
+@if (submittedJobId(); as id) {
+  <p class="success">Queued job <strong>{{ id }}</strong>.</p>
+}
+
+@for (message of serverErrors(); track message) {
+  <p class="error">{{ message }}</p>
+}
