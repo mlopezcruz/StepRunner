@@ -1,0 +1,4 @@
+{
+  "/jobs": { "target": "http://localhost:5292", "secure": false },
+  "/health": { "target": "http://localhost:5292", "secure": false }
+}
