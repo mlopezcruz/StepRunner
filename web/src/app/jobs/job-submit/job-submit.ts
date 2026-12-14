@@ -3,18 +3,23 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { FormBuilder, FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { JobApi } from '../job-api';
 import { SubmitJobRequest } from '../job.models';
+import { Router } from '@angular/router';
+import { RecentJobs } from '../recent-jobs';
+import { RecentJobsList } from '../recent-jobs-list/recent-jobs-list';
 
 type VariableRow = FormGroup<{ key: FormControl<string>; value: FormControl<string> }>;
 
 @Component({
   selector: 'app-job-submit',
-  imports: [ReactiveFormsModule],
+  imports: [ReactiveFormsModule, RecentJobsList],
   templateUrl: './job-submit.html',
   styleUrl: './job-submit.css',
 })
 export class JobSubmit {
   private readonly fb = inject(FormBuilder).nonNullable;
   private readonly api = inject(JobApi);
+  private readonly router = inject(Router);
+  private readonly recent = inject(RecentJobs);
 
   protected readonly submitting = signal(false);
   protected readonly submittedJobId = signal<string | null>(null);
@@ -69,9 +74,9 @@ export class JobSubmit {
 
     this.api.submit(request).subscribe({
       next: res => {
-        this.submittedJobId.set(res.jobId);
-        this.submitting.set(false);
-      },
+		  this.recent.add(res.jobId);
+		  this.router.navigate(['/status', res.jobId]);
+		},
       error: (err: HttpErrorResponse) => {
         // A 400 from Results.ValidationProblem carries { errors: { field: [messages] } }
         const messages = err.status === 400 && err.error?.errors
