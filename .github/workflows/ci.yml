@@ -57,3 +57,35 @@ jobs:
         with:
           name: playwright-traces
           path: tests/StepRunner.E2E.Tests/bin/Release/net11.0/traces
+  web:
+    name: Angular dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Unit tests (Vitest)
+        run: npx ng test --watch=false
+
+      - name: Production build
+        run: npx ng build
+
+      - name: Upload build output
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
