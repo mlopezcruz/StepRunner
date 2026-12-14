@@ -4,9 +4,9 @@
 
 A JSON-driven browser automation engine in C#. Workflows are described as data (fill this field, pick that option, wait for the result), so adding a new form means writing a step file, not new code.
 
-Built with .NET 11, Microsoft Playwright, Polly, xUnit and Moq. It runs locally, and in Azure as a queue-triggered worker behind a Minimal API, with infrastructure as code (Bicep) and CI/CD on GitHub Actions.
+Built with .NET 11, Microsoft Playwright, Polly, xUnit and Moq. It runs locally, and in Azure as a queue-triggered worker behind a Minimal API, with an Angular dashboard, infrastructure as code (Bicep) and CI/CD on GitHub Actions.
 
-**Highlights:** unit, integration and end-to-end tests · Minimal API with dependency injection · Azure Container Apps, Storage, Key Vault and managed identities · no stored passwords anywhere
+**Highlights:** unit, integration and end-to-end tests · Minimal API with dependency injection · Angular dashboard (TypeScript, RxJS, Vitest) · Azure Container Apps, Storage, Key Vault and managed identities · no stored passwords anywhere
 
 ## How it works
 
@@ -54,6 +54,7 @@ Supported actions: `Fill`, `Click`, `Select`, `WaitFor`, `AssertText`. Values li
 | `tests/StepRunner.Core.Tests` | Unit tests (xUnit, Moq, a hand-written fake driver) |
 | `tests/StepRunner.E2E.Tests` | End-to-end tests driving real Chromium |
 | `tests/StepRunner.Api.Tests` | API integration tests (WebApplicationFactory, fakes swapped in through DI) |
+| `web/` | Angular dashboard: submit jobs and watch their status (TypeScript, RxJS, Vitest) |
 | `testsite/` | Local HTML pages and step files used by the tests and the worker |
 | `infra/main.bicep` | All Azure infrastructure as code |
 
@@ -67,6 +68,14 @@ pwsh tests/StepRunner.E2E.Tests/bin/Debug/net11.0/playwright.ps1 install chromiu
 dotnet test
 ```
 
+Dashboard (requires Node 26):
+
+```powershell
+cd web
+npm ci
+npx ng test --watch=false
+```
+
 Coverage report:
 
 ```powershell
@@ -76,7 +85,7 @@ reportgenerator -reports:"tests/**/coverage.cobertura.xml" -targetdir:coverage-r
 
 ## CI/CD
 
-- **CI** (`ci.yml`): every push and pull request to `main` builds the solution and runs unit, integration and E2E tests, with a coverage summary on the run page and test results as downloadable artifacts. Playwright traces are uploaded when a test fails.
+- **CI** (`ci.yml`): every push and pull request to `main` builds the solution and runs unit, integration and E2E tests, with a coverage summary on the run page and test results as downloadable artifacts. Playwright traces are uploaded when a test fails. A second job runs the Angular dashboard's Vitest tests and a production build.
 - **Deploy** (`deploy.yml`): every push to `main` runs unit tests, builds the worker and API images tagged with the commit SHA, previews infrastructure changes with what-if, and deploys the Bicep template to Azure.
 
 ![The deploy pipeline: test, then build, then deploy.](docs/images/deploy-graph.png)
@@ -180,6 +189,35 @@ X-Api-Key: <key>
 ![Submitting a job through the API, then reading its result.](docs/images/api-call.png)
 
 *A job submitted through the API, then processed by the cloud worker in about 3 seconds.*
+
+### Dashboard (Angular)
+
+An Angular 22 app in `web/` for submitting jobs and watching them run.
+
+- **Submit form:** a reactive form with the same rules as the API's `SubmitJobRequest.Validate()`, key/value variables, and the API's own validation errors shown when it rejects a request.
+- **Live status:** polls `GET /jobs/{id}` every 3 seconds with RxJS, treats `404` as "still queued", follows automatic retries, and stops once the job succeeds or reaches 3 failed attempts.
+- **Recent jobs:** the last 10 jobs submitted from this browser, since the API has no list endpoint.
+- **Tested:** Vitest unit tests cover the API service, the form and the status page (fake timers keep the polling tests instant). CI runs them plus a production build on every push.
+
+![Submitting a job from the dashboard.](docs/images/dashboard-submit.png)
+
+![A job's live status page, with each attempt listed.](docs/images/dashboard-status.png)
+
+**Running it locally**
+
+```powershell
+# Terminal 1: the API (uses your az login to reach Azure Storage)
+$env:QUEUE_URL = "https://<storage-account>.queue.core.windows.net/jobs"
+$env:RESULTS_TABLE_URL = "https://<storage-account>.table.core.windows.net"
+dotnet run --project src/StepRunner.Api --launch-profile http
+
+# Terminal 2: the dashboard at http://localhost:4200
+cd web
+npm ci
+npx ng serve
+```
+
+The Angular dev server proxies `/jobs` and `/health` to the API, so no CORS setup is needed. The dashboard runs locally only: in Development the API needs no key, and a browser app can't keep an API key secret, so a public version would need real user sign-in instead.
 
 ### Deploy your own copy
 
